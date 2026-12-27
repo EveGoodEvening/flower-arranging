@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" />
+  <title>插花游戏 · 目录图片生成器</title>
+  <style>
+    body {
+      font: 16px system-ui;
+      margin: 3rem;
+      background: #f2efe9;
+      color: #35523d;
+    }
+    #stage {
+      position: absolute;
+      top: -300px;
+      width: 256px;
+      height: 256px;
+    }
+    main {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, 210px);
+      gap: 1rem;
+    }
+    img {
+      display: block;
+      width: 100%;
+      margin-bottom: 0.75rem;
+    }
+    a {
+      color: inherit;
+      text-align: center;
+      padding: 1rem;
+      background: #fcfaf6;
+    }
+    button {
+      font: inherit;
+      padding: 0.5rem 1rem;
+      margin-bottom: 1.5rem;
+    }
+  </style>
+  <h1>花材、花器及灵感作品</h1>
+  <p>
+    点击单张图片下载，或选择项目的 public/catalog 目录写入全部 WebP
+    图片。已有的同名文件会被替换。
+  </p>
+  <button type="button" id="bake" disabled>正在渲染…</button>
+  <section id="models" hidden>
+    <h2>在 Blender 中继续制作</h2>
+    <p>
+      下载带花枝、花器和落瓣的 GLB。使用 render_studio.py 还原房间、灯光与相机。
+    </p>
+  </section>
+  <main></main>
+  <div id="stage"></div>
+  <script type="module">
+    import { FLOWERS, VASES, PRESETS } from "../src/catalog.ts";
+    import { FlowerStudio } from "../src/studio.ts";
+    import { readDraft } from "../src/storage.ts";
+    const button = document.querySelector("#bake");
+    const gallery = document.querySelector("main");
+    const studio = new FlowerStudio(
+      document.querySelector("#stage"),
+      () => {},
+      () => {},
+    );
+    function add(id, src) {
+      if (!src.startsWith("data:image/webp;"))
+        throw new Error("请使用支持 WebP 导出的浏览器");
+      const link = document.createElement("a");
+      const image = new Image();
+      link.href = image.src = src;
+      link.download = id + ".webp";
+      link.append(image, link.download);
+      gallery.append(link);
+    }
+    window.addEventListener("pagehide", (event) => {
+      if (!event.persisted) studio.dispose();
+    });
+    await studio.ready;
+    for (const { id, color } of FLOWERS) add(id, studio.thumbnail(id, color));
+    for (const { id, color } of VASES)
+      add(id, studio.thumbnail(id, color, true));
+    for (const { id, arrangement } of PRESETS) {
+      studio.setArrangement(arrangement);
+      add(id, studio.capture(384, "image/webp"));
+    }
+    const models = document.querySelector("#models");
+    models.hidden = false;
+    const draft = readDraft();
+    const arrangements = draft
+      ? [{ id: "draft", name: "当前草稿", arrangement: draft }, ...PRESETS]
+      : PRESETS;
+    for (const { id, name, arrangement } of arrangements) {
+      const save = document.createElement("button");
+      save.textContent = name + " · GLB";
+      save.dataset.model = id;
+      save.onclick = async () => {
+        models.inert = true;
+        try {
+          const { GLTFExporter } =
+            await import("three/addons/exporters/GLTFExporter.js");
+          studio.setArrangement(arrangement);
+          const parts = studio.stillLife;
+          parts[0].userData.background = arrangement.background;
+          // Reuse the read-only pixel records in the GLB to avoid embedding
+          // the same leaf or petal atlas once for every individual stem.
+          const images = new Map();
+          for (const part of parts) {
+            part.traverse((child) => {
+              const map = child.material?.map;
+              if (!map) return;
+              if (!images.has(map.name)) images.set(map.name, map.image);
+              map.image = images.get(map.name);
+            });
+          }
+          const buffer = await new GLTFExporter().parseAsync(parts, {
+            binary: true,
+          });
+          const link = document.createElement("a");
+          link.href = URL.createObjectURL(
+            new Blob([buffer], { type: "model/gltf-binary" }),
+          );
+          link.download = id + ".glb";
+          link.click();
+          setTimeout(() => URL.revokeObjectURL(link.href), 5000);
+        } finally {
+          models.inert = false;
+        }
+      };
+      models.append(save);
+    }
+    button.textContent = "选择目录并保存";
+    button.disabled = false;
+    button.hidden = !window.showDirectoryPicker;
+    button.onclick = async () => {
+      const dir = await window.showDirectoryPicker({ mode: "readwrite" });
+      for (const link of gallery.children) {
+        const handle = await dir.getFileHandle(link.download, { create: true });
+        const writer = await handle.createWritable();
+        await writer.write(await (await fetch(link.href)).blob());
+        await writer.close();
+      }
+      button.textContent = "已写入 " + gallery.children.length + " 张图片";
+    };
+  </script>
+</html>

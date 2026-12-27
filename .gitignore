@@ -1,0 +1,8 @@
+node_modules/
+dist/
+*.local
+.DS_Store
+/output/blender/
+/output/拾花.html
+/output/插花游戏.html
+/output/苔色与春日.png
